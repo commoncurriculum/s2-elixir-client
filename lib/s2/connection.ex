@@ -214,8 +214,9 @@ defmodule S2.Connection do
 
   def handle_info(message, %{conn: conn} = state) when conn != nil do
     case Mint.HTTP2.stream(conn, message) do
-      # A server that closes an idle connection, or says GOAWAY, leaves it
-      # open with no error until the next request fails on it.
+      # Mint reports a server closing a connection with no stream open (S2
+      # Lite does so to one unused for 5 s) as {:ok, ...}; it's connected again
+      # before the next call, and with nothing in flight nothing was lost.
       {:ok, conn, responses} ->
         state = Enum.reduce(responses, %{state | conn: conn}, &respond(&2, &1))
 
@@ -232,7 +233,9 @@ defmodule S2.Connection do
           state = %{state | waiting: MapSet.new()}
           {:noreply, Enum.reduce(blocked, state, &send_appends(&2, &1))}
         else
-          {:noreply, lost(state, :closed_by_server)}
+          if state.requests == %{},
+            do: {:noreply, %{state | conn: nil}, {:continue, :connect}},
+            else: {:noreply, lost(state, :closed_by_server)}
         end
 
       {:error, conn, error, responses} ->
