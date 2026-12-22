@@ -50,6 +50,24 @@ defmodule S2.ConnectionFaultsTest do
     assert_each_once_in_order(listened_all(listener, 200), 200)
   end
 
+  test "an idle connection the server closes is made again before the next call",
+       %{basin: basin, endpoint: endpoint} do
+    name = start_client(basin, basin_endpoint: endpoint, pool_size: 1, idle_after: 100)
+    stream = unique_stream_name()
+    {:ok, _ack} = S2.append(name, stream, [record("a")])
+    Process.sleep(500)
+    assert :sys.get_state(connection(name, stream)).appends == %{}
+
+    capture_log(fn ->
+      ProxyHelper.enable!(false)
+      ProxyHelper.enable!(true)
+      Process.sleep(500)
+    end)
+
+    assert Mint.HTTP.open?(:sys.get_state(connection(name, stream)).conn)
+    assert {:ok, %S2.V1.StreamPosition{seq_num: 1}} = S2.check_tail(name, stream)
+  end
+
   test "a connection that goes silent is dropped after heartbeat_deadline, and appends and listeners carry on over a new one",
        %{basin: basin, endpoint: endpoint} do
     name = start_client(basin, basin_endpoint: endpoint, pool_size: 1, heartbeat_deadline: 1_000)

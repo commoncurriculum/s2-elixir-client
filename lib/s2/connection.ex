@@ -214,20 +214,26 @@ defmodule S2.Connection do
 
   def handle_info(message, %{conn: conn} = state) when conn != nil do
     case Mint.HTTP2.stream(conn, message) do
+      # A server that closes an idle connection, or says GOAWAY, leaves it
+      # open with no error until the next request fails on it.
       {:ok, conn, responses} ->
         state = Enum.reduce(responses, %{state | conn: conn}, &respond(&2, &1))
 
-        # A stream's own acks send its next batches as they're read. Beyond
-        # that, a window update may free bytes waiting to go out, and an ended
-        # request room for a stream waiting to open its session.
-        blocked =
-          state.appends
-          |> Enum.filter(fn {_stream, entry} -> entry.outgoing != "" end)
-          |> Enum.map(&elem(&1, 0))
-          |> Enum.concat(state.waiting)
+        if Mint.HTTP.open?(conn) do
+          # A stream's own acks send its next batches as they're read. Beyond
+          # that, a window update may free bytes waiting to go out, and an ended
+          # request room for a stream waiting to open its session.
+          blocked =
+            state.appends
+            |> Enum.filter(fn {_stream, entry} -> entry.outgoing != "" end)
+            |> Enum.map(&elem(&1, 0))
+            |> Enum.concat(state.waiting)
 
-        state = %{state | waiting: MapSet.new()}
-        {:noreply, Enum.reduce(blocked, state, &send_appends(&2, &1))}
+          state = %{state | waiting: MapSet.new()}
+          {:noreply, Enum.reduce(blocked, state, &send_appends(&2, &1))}
+        else
+          {:noreply, lost(state, :closed_by_server)}
+        end
 
       {:error, conn, error, responses} ->
         state = Enum.reduce(responses, %{state | conn: conn}, &respond(&2, &1))
