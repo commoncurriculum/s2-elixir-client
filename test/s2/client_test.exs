@@ -49,7 +49,7 @@ defmodule S2.ClientTest do
           opts: [server: client]
         })
 
-      assert {:error, %S2.Error{status: nil, message: msg}} = result
+      assert {:error, %S2.Error{reason: :unavailable, status: nil, message: msg}} = result
       assert is_binary(msg)
     end
 

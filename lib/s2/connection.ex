@@ -246,7 +246,7 @@ defmodule S2.Connection do
   ## Requests
 
   defp request(%{conn: nil} = state, _from, _kind, _path),
-    do: {:reply, {:error, %S2.Error{message: "not connected to S2"}}, state}
+    do: {:reply, {:error, S2.Error.unavailable("not connected to S2")}, state}
 
   defp request(state, from, kind, path) do
     # A read asking for protobuf is unary, and waits as long as its `wait`;
@@ -271,7 +271,7 @@ defmodule S2.Connection do
       {:error, conn, error} ->
         state = %{state | conn: conn}
         state = if Mint.HTTP.open?(conn), do: state, else: lost(state, error)
-        {:reply, {:error, %S2.Error{message: inspect(error)}}, state}
+        {:reply, {:error, S2.Error.unavailable(error)}, state}
     end
   end
 
@@ -330,9 +330,14 @@ defmodule S2.Connection do
   end
 
   defp unary(_kind, _reply, how) when how != :done,
-    do: {:error, %S2.Error{message: inspect(how)}}
+    do: {:error, S2.Error.unavailable(how)}
 
-  defp unary(:read, %{status: 200, data: data}, :done), do: Protox.decode(data, S2.V1.ReadBatch)
+  defp unary(:read, %{status: 200, data: data}, :done) do
+    case Protox.decode(data, S2.V1.ReadBatch) do
+      {:ok, batch} -> {:ok, batch}
+      {:error, error} -> {:error, S2.Error.invalid_response(Exception.message(error))}
+    end
+  end
 
   defp unary(:tail, %{status: 200, data: data}, :done) do
     case Jason.decode(data) do
@@ -340,7 +345,7 @@ defmodule S2.Connection do
         {:ok, %S2.V1.StreamPosition{seq_num: seq_num, timestamp: timestamp}}
 
       _other ->
-        {:error, %S2.Error{message: "unexpected tail response: #{inspect(data)}"}}
+        {:error, S2.Error.invalid_response("unexpected tail response: #{inspect(data)}")}
     end
   end
 
@@ -514,7 +519,7 @@ defmodule S2.Connection do
 
       {:error, error} ->
         state = cancel(state, entry.request)
-        append_ended(state, stream, entry.request, %S2.Error{message: inspect(error)})
+        append_ended(state, stream, entry.request, S2.Error.unavailable(error))
 
       # Every whole frame is read: the acks may have freed the next batches.
       :incomplete ->
@@ -537,7 +542,7 @@ defmodule S2.Connection do
           :done when entry.status == 200 -> nil
           :done -> S2.Error.from_http(entry.status, entry.buffer)
           %S2.Error{} = error -> error
-          error -> %S2.Error{message: inspect(error)}
+          error -> S2.Error.unavailable(error)
         end
 
       entry = %{entry | request: nil, buffer: "", outgoing: ""}
@@ -657,7 +662,7 @@ defmodule S2.Connection do
 
       {:error, error} ->
         state = cancel(state, entry.request)
-        read_ended(state, listener, %S2.Error{message: inspect(error)})
+        read_ended(state, listener, S2.Error.unavailable(error))
 
       :incomplete ->
         state
@@ -673,10 +678,10 @@ defmodule S2.Connection do
       entry ->
         error =
           case how do
-            :done when entry.status == 200 -> %S2.Error{message: "read session ended"}
+            :done when entry.status == 200 -> S2.Error.unavailable("read session ended")
             :done -> S2.Error.from_http(entry.status, entry.buffer)
             %S2.Error{} = error -> error
-            error -> %S2.Error{message: inspect(error)}
+            error -> S2.Error.unavailable(error)
           end
 
         state = %{state | requests: Map.delete(state.requests, entry.request)}
@@ -748,7 +753,7 @@ defmodule S2.Connection do
 
     Enum.each(state.requests, fn
       {_request, {kind, from}} when kind in [:read, :tail] ->
-        GenServer.reply(from, {:error, %S2.Error{message: inspect(error)}})
+        GenServer.reply(from, {:error, S2.Error.unavailable(error)})
 
       _session ->
         :ok
