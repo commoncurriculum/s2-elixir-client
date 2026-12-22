@@ -166,12 +166,15 @@ defmodule S2.DataPlaneTest do
     assert status in [403, 404]
   end
 
-  test "reads and listeners past the tail or on a missing stream get S2's refusal, and a read at the tail waits and comes back empty",
+  test "reads and listeners past the tail (unless clamped) or on a missing stream get S2's refusal, and a read at the tail waits and comes back empty",
        %{name: name} do
     stream = unique_stream_name()
     {:ok, _ack} = S2.append(name, stream, [record("a")])
 
-    assert {:error, %S2.Error{status: 416}} = S2.read(name, stream, seq_num: 5)
+    assert {:error, %S2.Error{reason: :refused, status: 416}} = S2.read(name, stream, seq_num: 5)
+
+    assert {:ok, %S2.V1.ReadBatch{records: [], tail: %{seq_num: 1}}} =
+             S2.read(name, stream, seq_num: 5, clamp: true, wait: 0)
 
     assert {:error, %S2.Error{status: 404, code: "stream_not_found"}} =
              S2.read(name, unique_stream_name())
@@ -238,8 +241,8 @@ defmodule S2.DataPlaneTest do
       |> Enum.map(&Task.await/1)
 
     assert [
-             {:error, %S2.Error{code: "fencing_token_mismatch"}},
-             {:error, %S2.Error{code: "seq_num_mismatch"}},
+             {:error, %S2.Error{reason: :refused, code: "fencing_token_mismatch"}},
+             {:error, %S2.Error{reason: :refused, code: "seq_num_mismatch"}},
              {:ok, _b},
              {:ok, _plain}
            ] = calls

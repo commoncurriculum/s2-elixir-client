@@ -50,6 +50,24 @@ defmodule S2.ConnectionFaultsTest do
     assert_each_once_in_order(listened_all(listener, 200), 200)
   end
 
+  test "an idle connection the server closes is made again before the next call",
+       %{basin: basin, endpoint: endpoint} do
+    name = start_client(basin, basin_endpoint: endpoint, pool_size: 1, idle_after: 100)
+    stream = unique_stream_name()
+    {:ok, _ack} = S2.append(name, stream, [record("a")])
+    Process.sleep(500)
+    assert :sys.get_state(connection(name, stream)).appends == %{}
+
+    capture_log(fn ->
+      ProxyHelper.enable!(false)
+      ProxyHelper.enable!(true)
+      Process.sleep(500)
+    end)
+
+    assert Mint.HTTP.open?(:sys.get_state(connection(name, stream)).conn)
+    assert {:ok, %S2.V1.StreamPosition{seq_num: 1}} = S2.check_tail(name, stream)
+  end
+
   test "a connection that goes silent is dropped after heartbeat_deadline, and appends and listeners carry on over a new one",
        %{basin: basin, endpoint: endpoint} do
     name = start_client(basin, basin_endpoint: endpoint, pool_size: 1, heartbeat_deadline: 1_000)
@@ -97,7 +115,7 @@ defmodule S2.ConnectionFaultsTest do
 
         # Locally the connect is refused; behind Docker's port mapping it's
         # accepted and closed. Either way the call fails at once.
-        assert {:error, %S2.Error{}} = S2.check_tail(name, stream)
+        assert {:error, %S2.Error{reason: :unavailable}} = S2.check_tail(name, stream)
         writer = Task.async(fn -> S2.append(name, stream, [record("a")], timeout: 10_000) end)
         Process.sleep(500)
         ProxyHelper.enable!(true)
@@ -109,7 +127,7 @@ defmodule S2.ConnectionFaultsTest do
 
         Process.sleep(300)
         ProxyHelper.add_toxic!(:reset_peer, timeout: 0)
-        assert {:error, %S2.Error{}} = Task.await(reader, 15_000)
+        assert {:error, %S2.Error{reason: :unavailable}} = Task.await(reader, 15_000)
         ProxyHelper.remove_all_toxics!()
         assert {:ok, %{start: %{seq_num: 1}}} = S2.append(name, stream, [record("b")])
       end)

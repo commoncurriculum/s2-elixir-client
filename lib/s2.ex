@@ -132,7 +132,11 @@ defmodule S2 do
   Reads one batch of `stream`. Options are S2's read parameters: `:seq_num`,
   `:timestamp`, `:tail_offset`, `:count`, `:bytes`, `:until`, `:clamp`,
   `:wait` (seconds to wait for records at the tail), plus `:timeout`
-  (milliseconds, default 5 000, so longer than any `:wait`).
+  (milliseconds, default 5 000, so longer than any `:wait`). Returns
+  `{:ok, %S2.V1.ReadBatch{}}`, `{:error, %S2.Error{}}` (its `:reason` says
+  whether S2 refused the read, couldn't be reached, or answered with
+  something unreadable), or `{:error, :timeout}`. With `clamp: true`, a
+  start past the tail answers `{:ok, batch}` with no records.
   """
   def read(name, stream, options \\ []) do
     query =

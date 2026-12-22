@@ -27,39 +27,77 @@ defmodule S2.ErrorTest do
     end
   end
 
+  describe "retryable?/1" do
+    test "a failed connection or an unreadable answer is, and a refusal only for a transient reason" do
+      assert S2.Error.retryable?(S2.Error.unavailable("not connected to S2"))
+      assert S2.Error.retryable?(S2.Error.from_terminal(<<1>>))
+      assert S2.Error.retryable?(S2.Error.from_http(503, "draining"))
+      assert S2.Error.retryable?(S2.Error.from_http(429, "slow down"))
+
+      assert S2.Error.retryable?(
+               S2.Error.from_http(409, ~s({"code":"transaction_conflict","message":"race"}))
+             )
+
+      refute S2.Error.retryable?(S2.Error.from_http(412, ~s({"fencing_token_mismatch":"a"})))
+
+      refute S2.Error.retryable?(
+               S2.Error.from_http(404, ~s({"code":"stream_not_found","message":"gone"}))
+             )
+    end
+  end
+
+  describe "reason" do
+    test "an answer from S2 is refused" do
+      assert %S2.Error{reason: :refused, status: 412, code: "fencing_token_mismatch"} =
+               S2.Error.from_http(412, ~s({"fencing_token_mismatch":"a"}))
+
+      assert %S2.Error{reason: :refused, status: 503} = S2.Error.from_http(503, "draining")
+    end
+
+    test "a frame this client can't read is an invalid response" do
+      assert %S2.Error{reason: :invalid_response, status: nil} = S2.Error.from_terminal(<<1>>)
+    end
+  end
+
   describe "message/1" do
     test "nil status, nil code, message provided" do
-      assert Exception.message(%S2.Error{message: "oops"}) == "oops"
+      assert Exception.message(%S2.Error{reason: :unavailable, message: "oops"}) == "oops"
     end
 
     test "nil status, nil code, nil message" do
-      assert Exception.message(%S2.Error{}) == "unknown error"
+      assert Exception.message(%S2.Error{reason: :unavailable}) == "unknown error"
     end
 
     test "nil status, code provided, nil message" do
-      assert Exception.message(%S2.Error{code: "not_found"}) == "(not_found)"
+      assert Exception.message(%S2.Error{reason: :refused, code: "not_found"}) == "(not_found)"
     end
 
     test "nil status, code and message provided" do
-      assert Exception.message(%S2.Error{code: "not_found", message: "gone"}) ==
+      assert Exception.message(%S2.Error{reason: :refused, code: "not_found", message: "gone"}) ==
                "(not_found): gone"
     end
 
     test "status provided, nil code, nil message" do
-      assert Exception.message(%S2.Error{status: 500}) == "HTTP 500"
+      assert Exception.message(%S2.Error{reason: :refused, status: 500}) == "HTTP 500"
     end
 
     test "status provided, nil code, message provided" do
-      assert Exception.message(%S2.Error{status: 500, message: "bad"}) == "HTTP 500: bad"
+      assert Exception.message(%S2.Error{reason: :refused, status: 500, message: "bad"}) ==
+               "HTTP 500: bad"
     end
 
     test "status and code provided, nil message" do
-      assert Exception.message(%S2.Error{status: 404, code: "not_found"}) ==
+      assert Exception.message(%S2.Error{reason: :refused, status: 404, code: "not_found"}) ==
                "HTTP 404 (not_found)"
     end
 
     test "all fields provided" do
-      assert Exception.message(%S2.Error{status: 400, code: "invalid", message: "bad input"}) ==
+      assert Exception.message(%S2.Error{
+               reason: :refused,
+               status: 400,
+               code: "invalid",
+               message: "bad input"
+             }) ==
                "HTTP 400 (invalid): bad input"
     end
   end

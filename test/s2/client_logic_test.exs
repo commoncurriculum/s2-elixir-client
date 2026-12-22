@@ -93,7 +93,7 @@ defmodule S2.ClientLogicTest do
 
   describe "to_error/2" do
     test "passes through S2.Error struct" do
-      error = %S2.Error{status: 404, message: "not found"}
+      error = %S2.Error{reason: :refused, status: 404, message: "not found"}
       assert ^error = Client.to_error(404, error)
     end
 
@@ -153,7 +153,7 @@ defmodule S2.ClientLogicTest do
           opts: [server: client]
         })
 
-      assert {:error, %S2.Error{status: nil}} = result
+      assert {:error, %S2.Error{reason: :unavailable, status: nil}} = result
     end
   end
 
