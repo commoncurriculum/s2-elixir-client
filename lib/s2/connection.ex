@@ -67,11 +67,28 @@ defmodule S2.Connection do
   def handle_continue(:connect, state) do
     scheme = if state.uri.scheme == "https", do: :https, else: :http
     port = state.uri.port || if(scheme == :https, do: 443, else: 80)
+    started_at = System.monotonic_time()
 
-    case Mint.HTTP2.connect(scheme, state.uri.host, port,
-           mode: :active,
-           transport_opts: [timeout: state.config.connect_timeout] ++ state.config.transport_opts
-         ) do
+    connected =
+      Mint.HTTP2.connect(scheme, state.uri.host, port,
+        mode: :active,
+        transport_opts: [timeout: state.config.connect_timeout] ++ state.config.transport_opts
+      )
+
+    emit(
+      state,
+      [:connection, :connect],
+      %{duration: System.monotonic_time() - started_at},
+      %{
+        error:
+          case connected do
+            {:ok, _conn} -> nil
+            {:error, error} -> error
+          end
+      }
+    )
+
+    case connected do
       {:ok, conn} ->
         state = %{state | conn: conn, delay: 100}
         state = Enum.reduce(Map.keys(state.listeners), state, &open_read(&2, &1))
@@ -554,6 +571,12 @@ defmodule S2.Connection do
       "S2 append session on #{stream} failed, retrying in #{entry.delay} ms: #{inspect(error)}"
     )
 
+    emit(state, [:session, :end], %{retry_in: entry.delay}, %{
+      stream: stream,
+      kind: :append,
+      error: error
+    })
+
     Process.send_after(self(), {:send_appends, stream}, entry.delay)
     put_in(state.appends[stream].delay, min(entry.delay * 2, 5_000))
   end
@@ -657,8 +680,15 @@ defmodule S2.Connection do
           end
 
         state = %{state | requests: Map.delete(state.requests, entry.request)}
+        retryable = S2.Error.retryable?(error)
 
-        if S2.Error.retryable?(error) do
+        emit(state, [:session, :end], if(retryable, do: %{retry_in: entry.delay}, else: %{}), %{
+          stream: entry.stream,
+          kind: :read,
+          error: error
+        })
+
+        if retryable do
           Logger.warning(
             "S2 read session on #{entry.stream} ended, reopening in #{entry.delay} ms: #{inspect(error)}"
           )
@@ -714,6 +744,7 @@ defmodule S2.Connection do
   # Every session waits for the next connection, and unary calls fail.
   defp lost(state, error) do
     Logger.warning("S2 connection lost, reconnecting: #{inspect(error)}")
+    emit(state, [:connection, :lost], %{}, %{error: error})
 
     Enum.each(state.requests, fn
       {_request, {kind, from}} when kind in [:read, :tail] ->
@@ -750,6 +781,14 @@ defmodule S2.Connection do
         requests: %{},
         replies: %{}
     }
+  end
+
+  defp emit(state, event, measurements, metadata) do
+    :telemetry.execute(
+      [:s2 | event],
+      measurements,
+      Map.merge(%{basin: state.config.basin, endpoint: state.uri.host}, metadata)
+    )
   end
 
   defp records_path(stream), do: "/v1/streams/#{URI.encode_www_form(stream)}/records"
