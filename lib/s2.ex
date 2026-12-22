@@ -77,7 +77,8 @@ defmodule S2 do
   def init(options) do
     name = Keyword.fetch!(options, :name)
     pool_size = Keyword.get(options, :pool_size, 4)
-    :persistent_term.put({__MODULE__, name}, pool_size)
+    basin = Keyword.fetch!(options, :basin)
+    :persistent_term.put({__MODULE__, name}, %{pool_size: pool_size, basin: basin})
 
     children =
       Enum.map(0..(pool_size - 1), fn index ->
@@ -116,7 +117,15 @@ defmodule S2 do
     timeout = Keyword.get(options, :timeout, 5_000)
     deadline = System.monotonic_time(:millisecond) + timeout
     conditions = Map.new(Keyword.take(options, [:fencing_token, :match_seq_num]))
-    call(name, stream, {:append, stream, records, deadline, conditions}, timeout)
+
+    measured = %{
+      record_count: length(records),
+      body_bytes: Enum.reduce(records, 0, &(byte_size(&1.body) + &2))
+    }
+
+    span(:append, name, stream, measured, fn ->
+      call(name, stream, {:append, stream, records, deadline, conditions}, timeout)
+    end)
   end
 
   @doc """
@@ -141,12 +150,17 @@ defmodule S2 do
         parameters -> "?" <> URI.encode_query(parameters)
       end
 
-    call(name, stream, {:read, stream, query}, Keyword.get(options, :timeout, 5_000))
+    span(:read, name, stream, %{}, fn ->
+      call(name, stream, {:read, stream, query}, Keyword.get(options, :timeout, 5_000))
+    end)
   end
 
   @doc "The position after `stream`'s last record."
-  def check_tail(name, stream, options \\ []),
-    do: call(name, stream, {:check_tail, stream}, Keyword.get(options, :timeout, 5_000))
+  def check_tail(name, stream, options \\ []) do
+    span(:check_tail, name, stream, %{}, fn ->
+      call(name, stream, {:check_tail, stream}, Keyword.get(options, :timeout, 5_000))
+    end)
+  end
 
   @doc """
   Follows `stream`, sending the calling process
@@ -163,8 +177,18 @@ defmodule S2 do
   def stop_listener(name, stream, listener),
     do: call(name, stream, {:stop_listener, listener}, 5_000)
 
+  defp span(operation, name, stream, metadata, fun) do
+    %{basin: basin} = :persistent_term.get({__MODULE__, name})
+    metadata = Map.merge(%{name: name, basin: basin, stream: stream}, metadata)
+
+    :telemetry.span([:s2, operation], metadata, fn ->
+      result = fun.()
+      {result, Map.put(metadata, :result, result)}
+    end)
+  end
+
   defp call(name, stream, message, timeout) do
-    pool_size = :persistent_term.get({__MODULE__, name})
+    %{pool_size: pool_size} = :persistent_term.get({__MODULE__, name})
     GenServer.call(connection(name, :erlang.phash2(stream, pool_size)), message, timeout)
   catch
     :exit, {:timeout, _call} -> {:error, :timeout}

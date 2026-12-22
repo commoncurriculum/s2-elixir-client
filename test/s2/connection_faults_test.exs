@@ -18,9 +18,10 @@ defmodule S2.ConnectionFaultsTest do
     assert Enum.map(records, & &1.seq_num) == Enum.to_list(1..length(records))
   end
 
-  defp listened_all(listener, count) do
-    records = listened(listener, count)
-    records ++ listened(listener, length(records) - length(Enum.uniq_by(records, & &1.body)))
+  defp listened_all(listener, count, received \\ []) do
+    if length(Enum.uniq_by(received, & &1.body)) >= count,
+      do: received,
+      else: listened_all(listener, count, received ++ listened(listener, 1))
   end
 
   test "a reset connection resends unacknowledged appends and reopens listeners after the last record",
@@ -153,5 +154,43 @@ defmodule S2.ConnectionFaultsTest do
     assert acks |> Enum.map(& &1.start.seq_num) |> Enum.sort() == Enum.to_list(1..200)
     # One at a time this would take 200 round trips.
     assert microseconds < 5_000_000
+  end
+
+  def forward(event, measurements, metadata, test),
+    do: send(test, {:telemetry, event, measurements, metadata})
+
+  test "a reset connection reports it was lost, and the reconnect", %{
+    basin: basin,
+    endpoint: endpoint
+  } do
+    id = "s2-lost-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach_many(
+      id,
+      [[:s2, :connection, :lost], [:s2, :connection, :connect]],
+      &__MODULE__.forward/4,
+      self()
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    name = start_client(basin, basin_endpoint: endpoint, pool_size: 1)
+    stream = unique_stream_name()
+    {:ok, _ack} = S2.append(name, stream, [record("0")])
+    assert_received {:telemetry, [:s2, :connection, :connect], _measurements, %{error: nil}}
+
+    capture_log(fn ->
+      ProxyHelper.add_toxic!(:reset_peer, timeout: 0)
+      writer = Task.async(fn -> S2.append(name, stream, [record("1")], timeout: 15_000) end)
+
+      assert_receive {:telemetry, [:s2, :connection, :lost], %{},
+                      %{basin: ^basin, endpoint: "localhost", error: _error}},
+                     5_000
+
+      ProxyHelper.remove_all_toxics!()
+      assert {:ok, _ack} = Task.await(writer, 20_000)
+    end)
+
+    assert_received {:telemetry, [:s2, :connection, :connect], _measurements, %{error: nil}}
   end
 end

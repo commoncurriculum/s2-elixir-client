@@ -97,6 +97,18 @@ What a caller can count on:
 - **The server's request limit is respected.** S2 allows 128 open requests per connection. At the limit, an append session with nothing in flight is closed to make room; with none idle, a stream waits for a request to end. Size `:pool_size` for the streams you append to and follow at once.
 - **HTTP/2 flow control is respected.** Bytes beyond the send window wait for the server's window update.
 
+### Telemetry
+
+| Event | Measurements | Metadata |
+|---|---|---|
+| `[:s2, :append, :start \| :stop \| :exception]` | `:telemetry.span/3`'s | `name`, `basin`, `stream`, `record_count`, `body_bytes`; `:stop` adds `result` |
+| `[:s2, :read, ...]`, `[:s2, :check_tail, ...]` | same | `name`, `basin`, `stream`; `:stop` adds `result` |
+| `[:s2, :connection, :connect]` | `duration` (native units) | `basin`, `endpoint`, `error` (`nil` when connected) |
+| `[:s2, :connection, :lost]` | | `basin`, `endpoint`, `error` |
+| `[:s2, :session, :end]` | `retry_in` (ms) when it reopens | `basin`, `endpoint`, `stream`, `kind` (`:append` or `:read`), `error` |
+
+A listener's records arrive as messages, not calls, so a read session reports only how it ends.
+
 ## Patterns
 
 Records go to S2 as given. `S2.Patterns` adds what a typed message stream needs on top, mirroring the [TypeScript SDK patterns](https://github.com/s2-streamstore/s2-sdk-typescript/tree/main/packages/patterns):

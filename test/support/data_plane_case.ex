@@ -43,7 +43,7 @@ defmodule S2.DataPlaneCase do
 
   @doc "The connection process `stream` uses."
   def connection(name, stream) do
-    pool_size = :persistent_term.get({S2, name})
+    %{pool_size: pool_size} = :persistent_term.get({S2, name})
     Process.whereis(:"#{name}.Connection_#{:erlang.phash2(stream, pool_size)}")
   end
 
