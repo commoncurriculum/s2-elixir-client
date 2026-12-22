@@ -27,6 +27,25 @@ defmodule S2.ErrorTest do
     end
   end
 
+  describe "retryable?/1" do
+    test "a failed connection or an unreadable answer is, and a refusal only for a transient reason" do
+      assert S2.Error.retryable?(S2.Error.unavailable("not connected to S2"))
+      assert S2.Error.retryable?(S2.Error.from_terminal(<<1>>))
+      assert S2.Error.retryable?(S2.Error.from_http(503, "draining"))
+      assert S2.Error.retryable?(S2.Error.from_http(429, "slow down"))
+
+      assert S2.Error.retryable?(
+               S2.Error.from_http(409, ~s({"code":"transaction_conflict","message":"race"}))
+             )
+
+      refute S2.Error.retryable?(S2.Error.from_http(412, ~s({"fencing_token_mismatch":"a"})))
+
+      refute S2.Error.retryable?(
+               S2.Error.from_http(404, ~s({"code":"stream_not_found","message":"gone"}))
+             )
+    end
+  end
+
   describe "reason" do
     test "an answer from S2 is refused" do
       assert %S2.Error{reason: :refused, status: 412, code: "fencing_token_mismatch"} =

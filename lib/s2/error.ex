@@ -95,10 +95,12 @@ defmodule S2.Error do
   def from_terminal(body), do: invalid_response("malformed terminal frame: #{inspect(body)}")
 
   @doc """
-  Whether trying again may succeed: a timeout, throttling, a server error
-  (including `server_draining`), a `transaction_conflict` (as when appends
-  race to create a stream), or no status at all (the connection failed).
+  Whether trying again may succeed: anything but a refusal, or a refusal for
+  a timeout, throttling, a server error (including `server_draining`), or a
+  `transaction_conflict` (as when appends race to create a stream).
   """
-  def retryable?(%__MODULE__{status: status, code: code}),
-    do: status in [nil, 408, 429] or status >= 500 or code == "transaction_conflict"
+  def retryable?(%__MODULE__{reason: :refused, status: status, code: code}),
+    do: status in [408, 429] or status >= 500 or code == "transaction_conflict"
+
+  def retryable?(%__MODULE__{}), do: true
 end
